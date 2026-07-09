@@ -38,6 +38,29 @@ Every LLM call = **stable prefix** (instructions, rules, examples, reference dat
 - **Cache lifetime.** The cache is short-lived (a few minutes of idle). It is for bursts of calls that share a prefix, not for once-a-day calls.
 - **Sampling params.** Some newer models reject `temperature`/`top_p`/`top_k` with a 400. If yours does, leave them unset (see the note in `cached-llm.ts`).
 
+## Caching economics (the real numbers)
+
+These are the standard Anthropic prompt-caching rates, shown as multiples of a model's base input price so the ratios are clear. Check current pricing for your model, the multiples are what matter.
+
+| Operation | Cost vs. base input | What it means |
+|---|---|---|
+| Cache **read** | **0.1x** | the ~90% saving lives here |
+| 5-minute TTL **write** | 1.25x | small one-time premium to store the prefix |
+| 1-hour TTL **write** | 2.0x | larger premium, longer-lived cache |
+| Output | not cacheable | generation is billed normally |
+
+Key numbers and rules:
+
+- **Minimum cacheable prefix: 512 tokens** (Claude API; 1,024 on Bedrock). Below it, nothing caches, and it fails silently. Size your stable prefix comfortably above this.
+- **Break-even.** A 5-minute write pays for itself after **one** cache read; a 1-hour write after **two**. Zero-reuse penalty: +25% on an unused 5-minute write, +100% on an unused 1-hour write.
+- **The TTL trap (this one bites people).** The 5-minute cache is the default, but if your calls are more than 5 minutes apart, every call re-writes the prefix and you get a ~25% **overage instead of a saving**. If your cadence has gaps over 5 minutes (anything human-in-the-loop), use the **1-hour TTL**. Worked example: a flow with 8-minute gaps was *losing* 25% on the 5-minute TTL; the 1-hour TTL turned it into **77% savings**.
+- **Batch stacking.** Cache reads inside a Batch job get an extra 50% off (down to 0.05x of base input). Ideal for bulk, non-urgent runs.
+- **Structure for cache hits.** Order the stable prefix first: tools, then system, then static context/examples. Put the volatile content (the user turn, retrieved chunks that change) **last**, and place `cache_control` on the **last block of the stable prefix**. Never reorder or edit anything above that point, it invalidates the cache from there down.
+- **Worked example (why it matters).** A 50-iteration agent loop reusing a 200K-token prefix: about **$100 uncached to about $12 cached, roughly 88% saved**. That is where the "~85%" comes from.
+- **Tokenizer note.** Some newer models count tokens ~30 to 35% higher than older ones. Re-baseline your token and cost estimates when you migrate.
+
+Source: Anthropic prompt-caching documentation (rates and the 512-token floor) plus published caching-economics worked examples.
+
 ## What to replace (your info goes here)
 
 Search the files for `PUT YOUR` and fill in:
